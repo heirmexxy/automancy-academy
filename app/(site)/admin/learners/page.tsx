@@ -23,6 +23,7 @@ export default async function Learners({ searchParams }: { searchParams: Promise
         <h1 style={{ fontSize: "2rem" }}>Learners</h1>
         <a className="btn alt sm" href="/api/admin/export">Download CSV</a>
       </header>
+      {sp.deleted && <p className="alert ok" role="status">Deleted the account for {sp.deleted}. They can sign up again with that email.</p>}
       <form className="row" method="get">
         <input name="q" defaultValue={q} placeholder="Search name or email" aria-label="Search name or email" style={{ maxWidth: 320 }} />
         <select name="filter" defaultValue={filter} aria-label="Filter" style={{ maxWidth: 180 }}>

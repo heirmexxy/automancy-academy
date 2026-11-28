@@ -8,7 +8,7 @@ import { PRODUCTS, product } from "@/lib/pricing";
 import { fmtDate } from "@/lib/format";
 import { moneyText, type Currency } from "@/lib/money";
 import { adminGrantAccess, adminRevokeAccess } from "@/lib/actions/payments";
-import { adminConfirmEmail } from "@/lib/actions/auth";
+import { adminConfirmEmail, adminDeleteAccount, adminSendReset } from "@/lib/actions/auth";
 import { loadPrices } from "@/lib/price-settings";
 
 export const metadata: Metadata = { title: "Learner · Admin" };
@@ -57,6 +57,8 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
           <button className="btn sm" type="submit">Confirm email</button>
         </form>
       )}
+      {sp.done === "reset" && <p className="alert ok" role="status">Password-reset email sent to {prof.email}.</p>}
+      {authUser?.user && <p className="note">Account: email {confirmed ? "confirmed" : "NOT confirmed"} · last log-in {authUser.user.last_sign_in_at ? fmtDate(authUser.user.last_sign_in_at) : "never"}</p>}
       {sp.done === "granted" && <p className="alert ok" role="status">Access granted.</p>}
       {sp.done === "revoked" && <p className="alert ok" role="status">Access revoked.</p>}
       {sp.error && <p className="alert bad" role="alert">{sp.error}</p>}
@@ -136,6 +138,24 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
           <ul className="note" style={{ margin: 0, paddingLeft: 18 }}>{(log || []).map((l, i) => <li key={i}>{fmtDate(l.at)} · {l.action} · {JSON.stringify(l.detail)}</li>)}</ul>
         </div>
       )}
-    </div>
+          <details className="card">
+        <summary><b>Account tools</b></summary>
+        <div className="stack" style={{ gap: 10, marginTop: 10 }}>
+          <form action={adminSendReset} className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <input type="hidden" name="id" value={id} />
+            <span className="note">Their password doesn&apos;t work? Email them a link to set a new one.</span>
+            <button className="btn alt sm" type="submit">Send password reset</button>
+          </form>
+          {prof.role !== "admin" && (
+            <form action={adminDeleteAccount} className="stack" style={{ gap: 6 }}>
+              <input type="hidden" name="id" value={id} />
+              <span className="note">Delete this account so the person can sign up again from scratch. Only for people who have never paid; their progress, submissions and posts are deleted too.</span>
+              <label className="fld">Type their email to confirm<input name="confirm_email" autoCapitalize="none" autoCorrect="off" placeholder={prof.email} /></label>
+              <div className="row"><button className="btn alt sm" type="submit" style={{ color: "var(--bad, #b42318)" }}>Delete account</button></div>
+            </form>
+          )}
+        </div>
+      </details>
+</div>
   );
 }
