@@ -16,7 +16,13 @@ export async function GET(request: NextRequest) {
     if (!error && data.user?.email && data.user.email_confirmed_at && adminEmails().includes(data.user.email.toLowerCase())) {
       await createAdminClient().from("profiles").update({ role: "admin" }).eq("id", data.user.id);
     }
-    if (error) return NextResponse.redirect(new URL(`/login?error=${encodeURIComponent("That link has expired. Log in or request a new one.")}`, url.origin));
+    if (error) {
+      // Usually the link was opened in a different browser from the one used to sign up (e.g. the Gmail app on a phone).
+      // Supabase has already confirmed the email by this point, so the person just needs to log in.
+      if (next === "/reset-password")
+        return NextResponse.redirect(new URL(`/forgot-password?error=${encodeURIComponent("Open the reset link in the same browser you asked for it from, or ask for a new link below.")}`, url.origin));
+      return NextResponse.redirect(new URL(`/login?${new URLSearchParams({ next, notice: "Your email is confirmed. Log in with your email and password to continue." }).toString()}`, url.origin));
+    }
   }
   return NextResponse.redirect(new URL(next, url.origin));
 }

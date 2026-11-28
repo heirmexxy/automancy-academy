@@ -8,6 +8,7 @@ import { PRODUCTS, product } from "@/lib/pricing";
 import { fmtDate } from "@/lib/format";
 import { moneyText, type Currency } from "@/lib/money";
 import { adminGrantAccess, adminRevokeAccess } from "@/lib/actions/payments";
+import { adminConfirmEmail } from "@/lib/actions/auth";
 import { loadPrices } from "@/lib/price-settings";
 
 export const metadata: Metadata = { title: "Learner · Admin" };
@@ -30,6 +31,8 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
     db.from("audit_log").select("action, detail, at").eq("target", id).order("at", { ascending: false }).limit(20)
   ]);
   if (!prof) notFound();
+  const { data: authUser } = await db.auth.admin.getUserById(id).catch(() => ({ data: { user: null } }));
+  const confirmed = !!authUser?.user?.email_confirmed_at;
   const done = (prog?.done || {}) as Record<string, boolean>;
   const tracks = new Map<number, { name: string; total: number; done: number }>();
   for (const it of COURSE.items) {
@@ -46,6 +49,14 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
         <h1 style={{ fontSize: "2rem" }}>{prof.full_name || prof.email}</h1>
         <p className="muted">{prof.email}{prof.city ? ` · ${prof.city}` : ""} · joined {fmtDate(prof.created_at)} · role {prof.role} · referral code {prof.referral_code || "-"}{prof.marketing_consent ? " · marketing OK" : ""}</p>
       </header>
+      {sp.done === "confirmed" && <p className="alert ok" role="status">Email confirmed. They can log in now.</p>}
+      {authUser?.user && !confirmed && (
+        <form action={adminConfirmEmail} className="alert row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <span>This person hasn&apos;t confirmed their email yet, so they can&apos;t log in. If their confirmation email never arrived, confirm it for them.</span>
+          <input type="hidden" name="id" value={id} />
+          <button className="btn sm" type="submit">Confirm email</button>
+        </form>
+      )}
       {sp.done === "granted" && <p className="alert ok" role="status">Access granted.</p>}
       {sp.done === "revoked" && <p className="alert ok" role="status">Access revoked.</p>}
       {sp.error && <p className="alert bad" role="alert">{sp.error}</p>}

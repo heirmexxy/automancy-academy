@@ -96,6 +96,15 @@ The Paystack keys are deliberately **not** in this repository or its history. Do
 
 Checkout is fully built: every price, Pay-in-3 option, referral code box and course Buy button is live on the site. The only missing piece is the keys. Until they are added, clicking Pay shows a polite "we couldn't start your payment, no money was taken" message, the attempt is logged (`audit_log`, action `checkout_failed`) and admins get an email (at most hourly). The moment the keys are set and you redeploy, the same buttons take real payments; no code change is needed.
 
+## Sign-up and log-in emails
+
+In Supabase → Authentication → Emails → Templates, point the links at `/auth/confirm` so they work in any browser (phones open email links in the mail app's own browser):
+- **Confirm signup:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/learn`
+- **Reset password:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery&next=/reset-password`
+- **Magic link:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/learn`
+
+Log-in tells people when their email isn't confirmed yet (with a "Send a new confirmation email" button) instead of "wrong password", and Admin → Learners → a learner has **Confirm email** for anyone whose email never arrives.
+
 ## Prices and fees
 
 Admin → Settings → **Prices and fees**: every product's naira and dollar price and its Pay-in-instalments terms, the referral discount and commission rates, the minimum payout, the refund window, and the creator share and course price limits. Saved values apply at once to the site, checkout and payment checks; the numbers in `lib/pricing.ts` and `MARKET` in `app/(site)/courses/_lib/core.ts` are only the defaults ("Reset everything to the defaults" goes back to them). Needs `supabase/migrations/0014_price_settings.sql`; until it's run, the defaults are used.

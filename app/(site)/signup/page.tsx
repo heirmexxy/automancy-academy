@@ -12,7 +12,7 @@ export default async function Signup({ searchParams }: { searchParams: Promise<R
       <form action={signUp} className="stack">
         <input type="hidden" name="next" value={sp.next || "/learn"} />
         <label className="fld">Your name<input name="full_name" autoComplete="name" required maxLength={80} /></label>
-        <label className="fld">Email<input name="email" type="email" autoComplete="email" required /></label>
+        <label className="fld">Email<input name="email" type="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required /></label>
         <label className="fld">Password<input name="password" type="password" autoComplete="new-password" required minLength={8} /><span className="note">At least 8 characters.</span></label>
         <label className="check"><input type="checkbox" name="terms" required /> <span>I agree to the <Link href="/legal/terms" target="_blank">terms</Link> and <Link href="/legal/privacy" target="_blank">privacy policy</Link>.</span></label>
         <label className="check"><input type="checkbox" name="marketing" /> <span>Send me course news and offers by email (optional; unsubscribe any time).</span></label>
