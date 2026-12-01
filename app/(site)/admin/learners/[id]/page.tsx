@@ -8,7 +8,7 @@ import { PRODUCTS, product } from "@/lib/pricing";
 import { fmtDate } from "@/lib/format";
 import { moneyText, type Currency } from "@/lib/money";
 import { adminGrantAccess, adminRevokeAccess } from "@/lib/actions/payments";
-import { adminConfirmEmail, adminDeleteAccount, adminSendReset } from "@/lib/actions/auth";
+import { adminConfirmEmail, adminDeleteAccount, adminSendReset, adminSetPassword, adminTestLogin } from "@/lib/actions/auth";
 import { loadPrices } from "@/lib/price-settings";
 
 export const metadata: Metadata = { title: "Learner · Admin" };
@@ -33,6 +33,8 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
   if (!prof) notFound();
   const { data: authUser } = await db.auth.admin.getUserById(id).catch(() => ({ data: { user: null } }));
   const confirmed = !!authUser?.user?.email_confirmed_at;
+  const { data: lastFail } = await db.from("audit_log").select("detail, at").eq("target", id).in("action", ["auth.signin_failed", "auth.signup_failed"]).order("at", { ascending: false }).limit(1).maybeSingle();
+  const lf = lastFail?.detail as { code?: string; message?: string; via?: string } | undefined;
   const done = (prog?.done || {}) as Record<string, boolean>;
   const tracks = new Map<number, { name: string; total: number; done: number }>();
   for (const it of COURSE.items) {
@@ -58,6 +60,9 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
         </form>
       )}
       {sp.done === "reset" && <p className="alert ok" role="status">Password-reset email sent to {prof.email}.</p>}
+      {sp.done === "password" && <p className="alert ok" role="status">New password set (and email confirmed). They can log in with it now.</p>}
+      {sp.test && <p className={`alert ${sp.test.startsWith("That password works") ? "ok" : "bad"}`} role="status">Log-in test: {sp.test}</p>}
+      {lastFail && <p className="alert">Last failed log-in {fmtDate(lastFail.at as string)}: <b>{lf?.code || "error"}</b>{lf?.message ? ` (${lf.message})` : ""}{lf?.via ? ` · from the ${lf.via}` : ""}</p>}
       {authUser?.user && <p className="note">Account: email {confirmed ? "confirmed" : "NOT confirmed"} · last log-in {authUser.user.last_sign_in_at ? fmtDate(authUser.user.last_sign_in_at) : "never"}</p>}
       {sp.done === "granted" && <p className="alert ok" role="status">Access granted.</p>}
       {sp.done === "revoked" && <p className="alert ok" role="status">Access revoked.</p>}
@@ -138,9 +143,19 @@ export default async function LearnerDetail({ params, searchParams }: Props) {
           <ul className="note" style={{ margin: 0, paddingLeft: 18 }}>{(log || []).map((l, i) => <li key={i}>{fmtDate(l.at)} · {l.action} · {JSON.stringify(l.detail)}</li>)}</ul>
         </div>
       )}
-          <details className="card">
+          <details className="card" open={!confirmed || !!lastFail || !!sp.test}>
         <summary><b>Account tools</b></summary>
         <div className="stack" style={{ gap: 10, marginTop: 10 }}>
+          <form action={adminTestLogin} className="stack" style={{ gap: 6 }}>
+            <input type="hidden" name="id" value={id} />
+            <span className="note">Test a password exactly as the log-in page does, and see what Supabase says.</span>
+            <div className="row" style={{ gap: 8 }}><input name="password" type="text" autoCapitalize="none" autoCorrect="off" placeholder="Password to test" required style={{ maxWidth: 240 }} /><button className="btn alt sm" type="submit">Test log-in</button></div>
+          </form>
+          <form action={adminSetPassword} className="stack" style={{ gap: 6 }}>
+            <input type="hidden" name="id" value={id} />
+            <span className="note">Set a new password for them (also confirms their email). Send it to them privately.</span>
+            <div className="row" style={{ gap: 8 }}><input name="password" type="text" autoCapitalize="none" autoCorrect="off" placeholder="New password (8+ characters)" required minLength={8} style={{ maxWidth: 240 }} /><button className="btn sm" type="submit">Set password</button></div>
+          </form>
           <form action={adminSendReset} className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
             <input type="hidden" name="id" value={id} />
             <span className="note">Their password doesn&apos;t work? Email them a link to set a new one.</span>

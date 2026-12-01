@@ -5,6 +5,8 @@ import { createClient } from "@/lib/supabase/server";
 import { SITE_URL, adminEmails } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/auth";
+import { explainAuthError, type AuthKind } from "@/lib/auth-messages";
+import { createClient as createPlainClient } from "@supabase/supabase-js";
 
 /** Remember who referred a new learner (from the 30-day am_ref cookie), so referred sign-ups are counted even before they pay. */
 async function linkReferrer(id?: string) {
@@ -44,7 +46,7 @@ export async function signIn(formData: FormData) {
     if (code === "over_request_rate_limit" || code === "over_email_send_rate_limit" || /rate limit|too many/i.test(error.message))
       back({ error: "Too many attempts. Wait a few minutes and try again." });
     if (code === "user_banned") back({ error: "This account is suspended. Contact support if you think that's a mistake." });
-    if (code && code !== "invalid_credentials") console.error("[auth] sign-in failed", code, error.message);
+    await recordAuth(email, "auth.signin_failed", code, error.message, "server");
     back({ error: "That email and password don't match. Check for typos (or a capital letter at the start of the password), or reset your password." });
   }
   await ensureAdmin(data.user?.id, data.user?.email, data.user?.email_confirmed_at);
@@ -67,6 +69,7 @@ export async function signUp(formData: FormData) {
   });
   if (error) {
     const code = (error as { code?: string }).code || "";
+    await recordAuth(email, "auth.signup_failed", code, error.message, "server");
     if (code === "user_already_exists" || code === "email_exists" || /already registered|already exists/i.test(error.message))
       redirect(`/login?${new URLSearchParams({ email, next, notice: "You already have an account with this email. Log in, or reset your password if you've forgotten it." }).toString()}`);
     if (code === "weak_password") redirect(`/signup?error=${encodeURIComponent("That password is too easy to guess. Use at least 8 characters with letters and numbers.")}`);
@@ -158,4 +161,95 @@ export async function adminSendReset(formData: FormData) {
   const supabase = await createClient();
   const { error } = await supabase.auth.resetPasswordForEmail(String(prof.email), { redirectTo: `${await origin()}/auth/callback?next=/reset-password` });
   redirect(`/admin/learners/${id}?${error ? `error=${encodeURIComponent(error.message)}` : "done=reset"}`);
+}
+
+// ── Browser-first sign-in and sign-up ───────────────────────────────────────
+// The log-in and sign-up forms talk to Supabase from the person's own browser, so Supabase's per-IP limits apply
+// to each person rather than to our server (every server-side call comes from one address, and 30 sign-ins in
+// 5 minutes from it locked everyone out). These actions finish the job on the server and keep a record.
+
+type AuthResult = { ok: true; next: string } | { ok: false; kind: AuthKind; text: string };
+const clean = (v: unknown, n = 200) => String(v ?? "").slice(0, n);
+
+/** Record a sign-in / sign-up outcome against the account (Admin → Learners shows it). Never throws. */
+async function recordAuth(email: string, action: "auth.signin_failed" | "auth.signup_failed" | "auth.signin_ok", code: string, message: string, via: "browser" | "server") {
+  try {
+    const db = createAdminClient();
+    const { data: prof } = await db.from("profiles").select("id").eq("email", email).maybeSingle();
+    await db.from("audit_log").insert({ actor: null, action, target: prof?.id ?? null, detail: { email, code: clean(code, 60), message: clean(message, 300), via } });
+    if (action !== "auth.signin_ok") console.error(`[${action}]`, via, email, code, message);
+  } catch { /* logging must never break log-in */ }
+}
+
+/** Called by the browser after a failed attempt, so the reason is visible to admins. */
+export async function reportAuthFailure(email: string, code: string, message: string, ctx: "signin" | "signup") {
+  const e = clean(email, 200).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)) return;
+  await recordAuth(e, ctx === "signup" ? "auth.signup_failed" : "auth.signin_failed", clean(code, 60), clean(message, 300), "browser");
+}
+
+/** Called by the browser right after a successful sign-in (the session cookie is already set). */
+export async function afterSignIn(nextRaw: string): Promise<{ next: string }> {
+  const next = safeNext(nextRaw);
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (user) {
+    await ensureAdmin(user.id, user.email, user.email_confirmed_at);
+    await recordAuth(String(user.email || "").toLowerCase(), "auth.signin_ok", "", "", "browser");
+  }
+  return { next };
+}
+
+/** Called by the browser right after sign-up: links the referrer (the am_ref cookie) to the new account. */
+export async function afterSignUp(email: string) {
+  const e = clean(email, 200).trim().toLowerCase();
+  const db = createAdminClient();
+  const { data: prof } = await db.from("profiles").select("id, created_at").eq("email", e).maybeSingle();
+  if (prof && Date.now() - Date.parse(String(prof.created_at)) < 15 * 60_000) { try { await linkReferrer(String(prof.id)); } catch { /* best-effort */ } }
+}
+
+/** Server fallback for sign-in when the browser can't reach Supabase directly. */
+export async function signInFallback(emailRaw: string, password: string, nextRaw: string): Promise<AuthResult> {
+  const email = clean(emailRaw, 200).trim().toLowerCase();
+  const next = safeNext(nextRaw);
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password: String(password ?? "") });
+  if (error) {
+    const code = (error as { code?: string }).code || "";
+    await recordAuth(email, "auth.signin_failed", code, error.message, "server");
+    return { ok: false, ...explainAuthError(code, error.message, "signin") };
+  }
+  await ensureAdmin(data.user?.id, data.user?.email, data.user?.email_confirmed_at);
+  await recordAuth(email, "auth.signin_ok", "", "", "server");
+  return { ok: true, next };
+}
+
+/** Admin → Learners → a learner: set a new password (Supabase's own API; works where hand-written SQL may not). */
+export async function adminSetPassword(formData: FormData) {
+  const admin = await requireAdmin();
+  const id = String(formData.get("id") || "");
+  const password = String(formData.get("password") || "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) redirect("/admin/learners");
+  if (password.length < 8) redirect(`/admin/learners/${id}?error=${encodeURIComponent("Use at least 8 characters.")}`);
+  const db = createAdminClient();
+  const { error } = await db.auth.admin.updateUserById(id, { password, email_confirm: true });
+  if (error) redirect(`/admin/learners/${id}?error=${encodeURIComponent(`Couldn't set the password: ${error.message}`)}`);
+  await db.from("audit_log").insert({ actor: admin.id, action: "auth.set_password", target: id, detail: {} });
+  redirect(`/admin/learners/${id}?done=password`);
+}
+
+/** Admin → Learners → a learner: try a password exactly as the log-in page would, and show Supabase's answer. */
+export async function adminTestLogin(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") || "");
+  const password = String(formData.get("password") || "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) redirect("/admin/learners");
+  const { data: prof } = await createAdminClient().from("profiles").select("email").eq("id", id).maybeSingle();
+  if (!prof?.email) redirect("/admin/learners");
+  // A throwaway client: no cookies, so the admin's own session is untouched.
+  const probe = createPlainClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await probe.auth.signInWithPassword({ email: String(prof.email).toLowerCase(), password });
+  if (data.session) await probe.auth.signOut().catch(() => undefined);
+  const result = error ? `Supabase said: ${(error as { code?: string }).code || "error"} (${error.message}) → ${explainAuthError((error as { code?: string }).code, error.message, "signin").text}` : "That password works. Log-in succeeded.";
+  redirect(`/admin/learners/${id}?test=${encodeURIComponent(result)}`);
 }
