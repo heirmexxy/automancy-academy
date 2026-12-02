@@ -36,10 +36,11 @@ export function SignupForm({ next }: { next: string }) {
       const { data, error } = res;
       if (error) {
         const code = (error as { code?: string }).code || "";
-        const x = explainAuthError(code, error.message, "signup");
+        const x = explainAuthError(code, error.message, "signup", (error as { status?: number }).status);
         if (x.kind === "network") { form.set("email", email); form.set("next", next); await signUp(form); return; }
-        void reportAuthFailure(email, code, error.message, "signup");
+        void reportAuthFailure(email, code || `http_${(error as { status?: number }).status ?? ""}`, error.message, "signup");
         if (x.kind === "exists") { toLogin(x.text); return; }
+        if (x.kind === "service") { window.location.assign(`/login?${new URLSearchParams({ email, next, error: x.text, unconfirmed: email }).toString()}`); return; }
         setMsg(x); return;
       }
       // An email that already has an account comes back as a look-alike user with no identities.

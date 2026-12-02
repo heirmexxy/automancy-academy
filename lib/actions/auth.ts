@@ -69,7 +69,9 @@ export async function signUp(formData: FormData) {
   });
   if (error) {
     const code = (error as { code?: string }).code || "";
-    await recordAuth(email, "auth.signup_failed", code, error.message, "server");
+    await recordAuth(email, "auth.signup_failed", code || `http_${(error as { status?: number }).status ?? ""}`, error.message, "server");
+    const why = explainAuthError(code, error.message, "signup", (error as { status?: number }).status);
+    if (why.kind === "service") redirect(`/login?${new URLSearchParams({ email, next, error: why.text, unconfirmed: email }).toString()}`);
     if (code === "user_already_exists" || code === "email_exists" || /already registered|already exists/i.test(error.message))
       redirect(`/login?${new URLSearchParams({ email, next, notice: "You already have an account with this email. Log in, or reset your password if you've forgotten it." }).toString()}`);
     if (code === "weak_password") redirect(`/signup?error=${encodeURIComponent("That password is too easy to guess. Use at least 8 characters with letters and numbers.")}`);
@@ -217,7 +219,7 @@ export async function signInFallback(emailRaw: string, password: string, nextRaw
   if (error) {
     const code = (error as { code?: string }).code || "";
     await recordAuth(email, "auth.signin_failed", code, error.message, "server");
-    return { ok: false, ...explainAuthError(code, error.message, "signin") };
+    return { ok: false, ...explainAuthError(code, error.message, "signin", (error as { status?: number }).status) };
   }
   await ensureAdmin(data.user?.id, data.user?.email, data.user?.email_confirmed_at);
   await recordAuth(email, "auth.signin_ok", "", "", "server");

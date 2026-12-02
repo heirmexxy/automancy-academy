@@ -15,10 +15,17 @@ test("Supabase's rate limit is reported as a wait, not a wrong password", () => 
 test("only real mismatches say the password is wrong", () => {
   assert.equal(explainAuthError("invalid_credentials", "Invalid login credentials", "signin").kind, "invalid");
   assert.equal(explainAuthError("", "Invalid login credentials", "signin").kind, "invalid");
-  assert.equal(explainAuthError("unexpected_failure", "Database error querying schema", "signin").kind, "other");
+  assert.equal(explainAuthError("unexpected_failure", "Database error querying schema", "signin").kind, "service");
+  assert.equal(explainAuthError("", "Something odd", "signin").kind, "other");
 });
 test("sign-up: existing email, weak password, network", () => {
   assert.equal(explainAuthError("user_already_exists", "User already registered", "signup").kind, "exists");
   assert.equal(explainAuthError("weak_password", "Password should be at least 8 characters", "signup").kind, "weak");
   assert.equal(explainAuthError("", "Failed to fetch", "signup").kind, "network");
+});
+test("a Supabase timeout ('{}') is explained, not shown as {}", () => {
+  const x = explainAuthError("", "{}", "signup", 504);
+  assert.equal(x.kind, "service"); assert.doesNotMatch(x.text, /\{\}/);
+  assert.equal(explainAuthError("unexpected_failure", "Error sending confirmation email", "signup", 500).kind, "service");
+  assert.equal(explainAuthError("", "{}", "signin").kind, "service");
 });

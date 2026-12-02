@@ -26,8 +26,8 @@ export function LoginForm({ next, email: email0, unconfirmed: unconfirmed0 }: { 
         const { error } = await createClient().auth.signInWithPassword({ email, password });
         if (error) {
           const code = (error as { code?: string }).code || "";
-          explained = explainAuthError(code, error.message, "signin");
-          if (explained.kind !== "network") void reportAuthFailure(email, code, error.message, "signin");
+          explained = explainAuthError(code, error.message, "signin", (error as { status?: number }).status);
+          if (explained.kind !== "network") void reportAuthFailure(email, code || `http_${(error as { status?: number }).status ?? ""}`, error.message, "signin");
         }
       } catch (err) {
         explained = explainAuthError("", err instanceof Error ? err.message : "network", "signin");
