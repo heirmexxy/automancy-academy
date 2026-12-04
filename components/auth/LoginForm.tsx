@@ -3,6 +3,7 @@ import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { explainAuthError, type AuthExplained } from "@/lib/auth-messages";
 import { afterSignIn, newConfirmationLink, reportAuthFailure, signInFallback } from "@/lib/actions/auth";
+import PasswordInput from "@/components/auth/PasswordInput";
 
 /**
  * Log-in straight from the browser to Supabase (so Supabase's per-IP limits apply to each person, not to our
@@ -63,7 +64,7 @@ export function LoginForm({ next, email: email0, unconfirmed: unconfirmed0 }: { 
       {notice && <p className="alert ok" role="status">{notice}</p>}
       <form onSubmit={onSubmit} className="stack">
         <label className="fld">Email<input name="email" type="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required defaultValue={email0 || ""} /></label>
-        <label className="fld">Password<input name="password" type="password" autoComplete="current-password" autoCapitalize="none" autoCorrect="off" required minLength={6} /></label>
+        <label className="fld">Password<PasswordInput autoComplete="current-password" minLength={6} /></label>
         <button className="btn" type="submit" disabled={busy}>{busy ? "Logging in…" : "Log in"}</button>
       </form>
       {unconfirmed && (
