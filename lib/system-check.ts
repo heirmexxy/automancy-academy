@@ -146,9 +146,9 @@ export async function runSystemCheck(): Promise<Check[]> {
       }
     } catch (e) { add({ area: "Email", name: "Resend (site emails)", status: "warn", detail: errMsg(e) }); }
   }
-  add({ area: "Email", name: "Supabase sign-up emails", status: autoconfirm ? "off" : "warn",
-    detail: autoconfirm ? "Confirm email is off, so Supabase sends no confirmation emails" : "Supabase sends confirmation emails through its SMTP settings. This page can't read those settings: use \"Test the sign-up email\" below.",
-    fix: autoconfirm ? undefined : "Supabase → Authentication → Emails → SMTP: host smtp.resend.com, port 465, user resend, password = a Resend key, sender support@automancy.cc" });
+  add({ area: "Email", name: "Sign-up and password-reset emails", status: rk ? "ok" : "warn",
+    detail: rk ? "Sent by the site through Resend (links work in any browser). Supabase's own email settings aren't used for these." : "No Resend key: new accounts are confirmed automatically and password resets fall back to Supabase's mailer",
+    fix: rk ? undefined : "bash deploy-automancy.sh --add-keys" });
 
   // ── 5. Payments ────────────────────────────────────────────────────────────
   const pk = env("PAYSTACK_SECRET_KEY");
@@ -193,27 +193,22 @@ export async function runSystemCheck(): Promise<Check[]> {
   return out;
 }
 
-/** Sends a real sign-up through Supabase (so its SMTP sends the confirmation email) to a +tagged copy of `email`, then deletes the account. */
+/** The real sign-up email path: Supabase creates a one-time token for a +tagged copy of `email` (no Supabase email),
+ *  the site sends its own confirmation email through Resend, then the test account is deleted. */
 export async function testSignupEmail(email: string): Promise<{ ok: boolean; message: string }> {
-  const url = env("NEXT_PUBLIC_SUPABASE_URL"), anon = env("NEXT_PUBLIC_SUPABASE_ANON_KEY");
   const m = /^([^@\s+]+)(?:\+[^@]*)?@([^@\s]+\.[^@\s]+)$/.exec(email.trim().toLowerCase());
   if (!m) return { ok: false, message: "Enter a valid email address." };
+  if (!process.env.RESEND_API_KEY) return { ok: false, message: "No Resend key on the server, so the site can't send confirmation emails (new accounts are confirmed automatically instead). Add it: bash deploy-automancy.sh --add-keys" };
   const to = `${m[1]}+automancytest${Date.now() % 100000}@${m[2]}`;
-  const probe = createPlainClient(url, anon, { auth: { persistSession: false, autoRefreshToken: false } });
-  const started = Date.now();
-  try {
-    const { data, error } = await timed(probe.auth.signUp({ email: to, password: `Chk-${Math.random().toString(36).slice(2)}9!`, options: { emailRedirectTo: `${SITE_URL}/auth/callback?next=/learn` } }), 30_000);
-    const secs = Math.round((Date.now() - started) / 1000);
-    if (data?.user?.id) await createAdminClient().auth.admin.deleteUser(data.user.id).catch(() => undefined);
-    if (error) {
-      const status = (error as { status?: number }).status;
-      return { ok: false, message: `Supabase couldn't send it (after ${secs}s): ${(error as { code?: string }).code || ""} ${error.message === "{}" ? "timed out with no message" : error.message} (HTTP ${status ?? "?"}). ${status && status >= 500 || error.message === "{}" ? "This is the SMTP connection failing: check host smtp.resend.com, port 465 (or try 587), username resend, password = a valid Resend key, and that the sender's domain is Verified in Resend." : /rate/i.test(error.message) ? "Supabase's email limit was hit: wait an hour, and make sure Custom SMTP is on (the built-in sender allows only a few emails an hour)." : ""}`.trim() };
-    }
-    if (data?.session) return { ok: true, message: `Confirm email is OFF, so Supabase didn't send a confirmation email (sign-up logs people straight in). That's fine for now.` };
-    return { ok: true, message: `Supabase accepted it in ${secs}s and sent a confirmation email to ${to}. Check that inbox (and spam) within 2 minutes. If nothing arrives, look in Resend → Emails (or Logs) for the reason. (The test account was deleted, so don't click the link.)` };
-  } catch (e) {
-    return { ok: false, message: `No answer from Supabase: ${errMsg(e)}. A sign-up that hangs like this is almost always the SMTP settings (wrong port or host).` };
-  }
+  const db = createAdminClient();
+  const { data, error } = await db.auth.admin.generateLink({ type: "signup", email: to, password: `Chk-${Math.random().toString(36).slice(2)}9!` });
+  if (error || !data?.properties?.hashed_token) return { ok: false, message: `Supabase couldn't create the sign-up: ${error?.message || "no token"}` };
+  const { sendConfirmEmail } = await import("@/lib/auth-emails");
+  const r = await sendConfirmEmail(to, data.properties.hashed_token, "signup", "/learn");
+  if (data.user?.id) await db.auth.admin.deleteUser(data.user.id).catch(() => undefined);
+  return r.ok
+    ? { ok: true, message: `Sign-up works: the account was created and the confirmation email was sent to ${to}. Check that inbox (and spam) within 2 minutes. (The test account was deleted, so don't click the link.)` }
+    : { ok: false, message: `The account was created but the email failed: ${r.error}. New sign-ups are confirmed automatically when this happens, so nobody is locked out, but fix Resend (domain Verified, valid key).` };
 }
 
 /** Confirms every account that never confirmed its email (for use while confirmation emails were failing). */

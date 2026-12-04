@@ -47,7 +47,7 @@ export default async function SystemCheck({ searchParams }: { searchParams: Prom
           <div className="row" style={{ gap: 8 }}><input name="to" type="email" defaultValue={me.email || ""} autoCapitalize="none" style={{ maxWidth: 280 }} /><button className="btn sm" type="submit">Send a test email</button></div>
         </form>
         <form action={runSignupEmailTest} className="stack" style={{ gap: 6 }}>
-          <span className="note"><b>Sign-up confirmation email (Supabase SMTP):</b> makes a real test sign-up to a copy of your address (yourname+automancytest…@), so the confirmation email comes to your inbox, then deletes the test account. Takes up to 30 seconds.</span>
+          <span className="note"><b>Sign-up confirmation email:</b> makes a real test sign-up to a copy of your address (yourname+automancytest…@) the same way the sign-up page does, so the confirmation email comes to your inbox, then deletes the test account.</span>
           <div className="row" style={{ gap: 8 }}><input name="to" type="email" defaultValue={me.email || ""} autoCapitalize="none" style={{ maxWidth: 280 }} /><button className="btn sm" type="submit">Test the sign-up email</button></div>
         </form>
         <form action={confirmEveryone} className="stack" style={{ gap: 6 }}>
