@@ -3,9 +3,12 @@ import Link from "next/link";
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { explainAuthError, type AuthExplained } from "@/lib/auth-messages";
-import { afterSignIn, afterSignUp, reportAuthFailure, signUp } from "@/lib/actions/auth";
+import { afterSignIn, registerAccount, reportAuthFailure, signInFallback } from "@/lib/actions/auth";
 
-/** Sign-up straight from the browser to Supabase, with the server action as a fallback. */
+/**
+ * Sign-up: the server creates the account and sends our own confirmation email (a link that works in any browser).
+ * When no confirmation is needed, the browser logs straight in (so Supabase's per-IP limit is per person).
+ */
 export function SignupForm({ next }: { next: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<AuthExplained | null>(null);
@@ -16,41 +19,37 @@ export function SignupForm({ next }: { next: string }) {
     const email = String(form.get("email") || "").trim().toLowerCase();
     const password = String(form.get("password") || "");
     const full_name = String(form.get("full_name") || "").trim().slice(0, 80);
-    const marketing_consent = form.get("marketing") === "on";
     if (form.get("terms") !== "on") { setMsg({ kind: "other", text: "Please accept the terms and privacy policy to create an account." }); return; }
     if (password.length < 8) { setMsg({ kind: "weak", text: "Use a password of at least 8 characters." }); return; }
     setBusy(true); setMsg(null);
-    const toLogin = (notice: string) => window.location.assign(`/login?${new URLSearchParams({ email, next, notice }).toString()}`);
+    const toLogin = (q: Record<string, string>) => window.location.assign(`/login?${new URLSearchParams({ email, next, ...q }).toString()}`);
     try {
-      let res;
+      const r = await registerAccount({ full_name, email, password, marketing: form.get("marketing") === "on", next });
+      if (!r.ok) {
+        if (r.kind === "exists") { toLogin({ notice: r.text }); return; }
+        setMsg({ kind: r.kind, text: r.text }); return;
+      }
+      if (r.mode === "confirm") {
+        toLogin({ notice: `Almost done: we've emailed a confirmation link to ${email}. Tap it (check spam and promotions); it works in any browser. Then log in here with the same email and password.` });
+        return;
+      }
+      // No confirmation needed: log in from this browser.
       try {
-        res = await createClient().auth.signUp({
-          email, password,
-          options: { data: { full_name, marketing_consent }, emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` }
-        });
+        const { error } = await createClient().auth.signInWithPassword({ email, password });
+        if (error) {
+          const x = explainAuthError((error as { code?: string }).code, error.message, "signin", (error as { status?: number }).status);
+          if (x.kind !== "network") { void reportAuthFailure(email, (error as { code?: string }).code || "", error.message, "signin"); toLogin({ notice: "Your account is ready. Log in with your email and password." }); return; }
+          throw error;
+        }
       } catch {
-        form.set("email", email); form.set("next", next);
-        await signUp(form);   // the server tries instead (it redirects when done)
-        return;
+        const f = await signInFallback(email, password, next);
+        if (f.ok) { window.location.assign(f.next); return; }
+        toLogin({ notice: "Your account is ready. Log in with your email and password." }); return;
       }
-      const { data, error } = res;
-      if (error) {
-        const code = (error as { code?: string }).code || "";
-        const x = explainAuthError(code, error.message, "signup", (error as { status?: number }).status);
-        if (x.kind === "network") { form.set("email", email); form.set("next", next); await signUp(form); return; }
-        void reportAuthFailure(email, code || `http_${(error as { status?: number }).status ?? ""}`, error.message, "signup");
-        if (x.kind === "exists") { toLogin(x.text); return; }
-        if (x.kind === "service") { window.location.assign(`/login?${new URLSearchParams({ email, next, error: x.text, unconfirmed: email }).toString()}`); return; }
-        setMsg(x); return;
-      }
-      // An email that already has an account comes back as a look-alike user with no identities.
-      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        toLogin("You already have an account with this email. Log in, or reset your password if you've forgotten it.");
-        return;
-      }
-      void afterSignUp(email);
-      if (data.session) { const r = await afterSignIn(next); window.location.assign(r.next); return; }
-      toLogin(`Almost done: we've emailed a confirmation link to ${email}. Click it (check spam and promotions), then log in here with the same email and password.`);
+      const a = await afterSignIn(next);
+      window.location.assign(a.next);
+    } catch {
+      setMsg({ kind: "network", text: "We couldn't reach the server. Check your connection and try again." });
     } finally { setBusy(false); }
   }
 

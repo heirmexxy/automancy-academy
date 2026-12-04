@@ -96,7 +96,15 @@ The Paystack keys are deliberately **not** in this repository or its history. Do
 
 Checkout is fully built: every price, Pay-in-3 option, referral code box and course Buy button is live on the site. The only missing piece is the keys. Until they are added, clicking Pay shows a polite "we couldn't start your payment, no money was taken" message, the attempt is logged (`audit_log`, action `checkout_failed`) and admins get an email (at most hourly). The moment the keys are set and you redeploy, the same buttons take real payments; no code change is needed.
 
+## System check
+
+Admin → **System check** tests every part from the live server: keys, database tables and storage, a full sign-in round trip (a throwaway account is created, logged in and deleted), who is stuck (unconfirmed / never logged in), failed log-ins by reason, Resend (domain verified?), Paystack (key works, live or test), Anthropic, the course content and the scheduled agents. Buttons send a test site email, run a real sign-up email test, and confirm everyone still waiting.
+
 ## Sign-up and log-in emails
+
+Confirmation, new-confirmation and password-reset emails are sent by the site through Resend (`lib/auth-emails.ts`), using one-time tokens from Supabase (`auth.admin.generateLink`) and links to `/auth/confirm` that work in any browser. Supabase's own SMTP is no longer needed for these; if no email can be sent at sign-up, the account is confirmed straight away so nobody is locked out. Log-in happens in the browser (each person's own Supabase rate limit).
+
+## Supabase email templates (optional)
 
 In Supabase → Authentication → Emails → Templates, point the links at `/auth/confirm` so they work in any browser (phones open email links in the mail app's own browser):
 - **Confirm signup:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email&next=/learn`

@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { explainAuthError, type AuthExplained } from "@/lib/auth-messages";
-import { afterSignIn, reportAuthFailure, signInFallback } from "@/lib/actions/auth";
+import { afterSignIn, newConfirmationLink, reportAuthFailure, signInFallback } from "@/lib/actions/auth";
 
 /**
  * Log-in straight from the browser to Supabase (so Supabase's per-IP limits apply to each person, not to our
@@ -51,10 +51,10 @@ export function LoginForm({ next, email: email0, unconfirmed: unconfirmed0 }: { 
   async function resend() {
     setBusy(true); setNotice(null);
     try {
-      const { error } = await createClient().auth.resend({ type: "signup", email: unconfirmed, options: { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` } });
-      if (error && /rate limit|seconds/i.test(error.message)) setMsg({ kind: "rate", text: "A confirmation email was sent a moment ago. Wait a minute before asking for another." });
-      else setNotice(`If ${unconfirmed} has an account waiting for confirmation, a new link is on its way. Check spam and promotions too.`);
-    } finally { setBusy(false); }
+      const r = await newConfirmationLink(unconfirmed, next);   // our own email, a link that works in any browser
+      if (r.ok) { setNotice(r.text); setMsg(null); } else setMsg({ kind: "other", text: r.text });
+    } catch { setMsg({ kind: "network", text: "We couldn't reach the server. Check your connection and try again." }); }
+    finally { setBusy(false); }
   }
 
   return (

@@ -6,6 +6,7 @@ import { SITE_URL, adminEmails } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/auth";
 import { explainAuthError, type AuthKind } from "@/lib/auth-messages";
+import { hasMailer, sendConfirmEmail, sendFreshConfirmation, sendResetEmail } from "@/lib/auth-emails";
 import { createClient as createPlainClient } from "@supabase/supabase-js";
 
 /** Remember who referred a new learner (from the 30-day am_ref cookie), so referred sign-ups are counted even before they pay. */
@@ -90,9 +91,17 @@ export async function signUp(formData: FormData) {
 
 export async function sendReset(formData: FormData) {
   const email = String(formData.get("email") || "").trim().toLowerCase();
-  const supabase = await createClient();
-  await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${await origin()}/auth/callback?next=/reset-password` });
-  redirect(`/forgot-password?sent=1`);
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    if (hasMailer()) {
+      const r = await sendResetEmail(email);   // a link that works in any browser
+      if (!r.ok && !/no such account|not found|user not found/i.test(r.reason || "")) console.error("[auth] reset email failed", email, r.reason);
+    } else {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${await origin()}/auth/callback?next=/reset-password` });
+      if (error) console.error("[auth] reset failed", email, error.message);
+    }
+  }
+  redirect(`/forgot-password?sent=1`);   // same answer either way, so the form can't be used to find accounts
 }
 
 export async function updatePassword(formData: FormData) {
@@ -108,13 +117,7 @@ export async function updatePassword(formData: FormData) {
 export async function resendConfirmation(formData: FormData) {
   const email = String(formData.get("email") || "").trim().toLowerCase();
   const next = safeNext(formData.get("next"));
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.resend({ type: "signup", email, options: { emailRedirectTo: `${await origin()}/auth/callback?next=${encodeURIComponent(next)}` } });
-    if (error && /rate limit|seconds/i.test(error.message))
-      redirect(`/login?${new URLSearchParams({ email, next, unconfirmed: email, error: "A confirmation email was sent a moment ago. Wait a minute before asking for another." }).toString()}`);
-    if (error) console.error("[auth] resend failed", error.message);
-  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) await newConfirmationLink(email, next);
   redirect(`/login?${new URLSearchParams({ email, next, notice: "If that email has an account waiting for confirmation, a new link is on its way. Check spam and promotions too." }).toString()}`);
 }
 
@@ -160,9 +163,10 @@ export async function adminSendReset(formData: FormData) {
   const db = createAdminClient();
   const { data: prof } = await db.from("profiles").select("email").eq("id", id).maybeSingle();
   if (!prof?.email) redirect("/admin/learners");
-  const supabase = await createClient();
-  const { error } = await supabase.auth.resetPasswordForEmail(String(prof.email), { redirectTo: `${await origin()}/auth/callback?next=/reset-password` });
-  redirect(`/admin/learners/${id}?${error ? `error=${encodeURIComponent(error.message)}` : "done=reset"}`);
+  // Our own link: Supabase's would only work in the browser that asked for it (here, the admin's).
+  if (!hasMailer()) redirect(`/admin/learners/${id}?error=${encodeURIComponent("Email isn't set up on the server (no Resend key). Use Set password instead.")}`);
+  const r = await sendResetEmail(String(prof.email));
+  redirect(`/admin/learners/${id}?${r.ok ? "done=reset" : `error=${encodeURIComponent(`Couldn't send it: ${r.reason}`)}`}`);
 }
 
 // ── Browser-first sign-in and sign-up ───────────────────────────────────────
@@ -254,4 +258,52 @@ export async function adminTestLogin(formData: FormData) {
   if (data.session) await probe.auth.signOut().catch(() => undefined);
   const result = error ? `Supabase said: ${(error as { code?: string }).code || "error"} (${error.message}) → ${explainAuthError((error as { code?: string }).code, error.message, "signin").text}` : "That password works. Log-in succeeded.";
   redirect(`/admin/learners/${id}?test=${encodeURIComponent(result)}`);
+}
+
+/** Sign-up: Supabase creates the account (admin API, no per-IP limit, no Supabase email); we send the confirmation
+ *  email ourselves. If no email can be sent, the account is confirmed straight away so nobody is locked out. */
+export async function registerAccount(input: { full_name: string; email: string; password: string; marketing: boolean; next: string }):
+  Promise<{ ok: true; mode: "signin" | "confirm"; email: string } | { ok: false; kind: AuthKind; text: string }> {
+  const email = clean(input.email, 200).trim().toLowerCase();
+  const password = String(input.password ?? "");
+  const full_name = clean(input.full_name, 80).trim();
+  const next = safeNext(input.next);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, kind: "other", text: "Enter a valid email address." };
+  if (password.length < 8) return { ok: false, kind: "weak", text: "Use a password of at least 8 characters." };
+  const db = createAdminClient();
+  const { data, error } = await db.auth.admin.generateLink({ type: "signup", email, password, options: { data: { full_name, marketing_consent: !!input.marketing } } });
+  if (error) {
+    const code = (error as { code?: string }).code || "";
+    await recordAuth(email, "auth.signup_failed", code || `http_${(error as { status?: number }).status ?? ""}`, error.message, "server");
+    if (/already|exists|registered/i.test(`${code} ${error.message}`)) return { ok: false, ...explainAuthError("email_exists", error.message, "signup") };
+    return { ok: false, ...explainAuthError(code, error.message, "signup", (error as { status?: number }).status) };
+  }
+  const user = data.user;
+  try { await linkReferrer(user?.id); } catch { /* best-effort */ }
+  if (!user || user.email_confirmed_at) return { ok: true, mode: "signin", email };   // "Confirm email" is off in Supabase
+  if (hasMailer() && data.properties?.hashed_token) {
+    const r = await sendConfirmEmail(email, data.properties.hashed_token, "signup", next);
+    if (r.ok) return { ok: true, mode: "confirm", email };
+    console.error("[auth] confirmation email failed; confirming the account directly", email, r.error);
+  }
+  await db.auth.admin.updateUserById(user.id, { email_confirm: true });   // no working email: don't lock them out
+  return { ok: true, mode: "signin", email };
+}
+
+/** "Send a new confirmation email" (log-in page). Same answer whatever happens, so it can't be used to find accounts. */
+export async function newConfirmationLink(emailRaw: string, nextRaw: string): Promise<{ ok: boolean; text: string }> {
+  const email = clean(emailRaw, 200).trim().toLowerCase();
+  const next = safeNext(nextRaw);
+  const text = `If ${email} has an account waiting for confirmation, a new link is on its way. Check spam and promotions too.`;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, text: "Enter a valid email address." };
+  const db = createAdminClient();
+  const { data: prof } = await db.from("profiles").select("id").eq("email", email).maybeSingle();
+  if (!prof) return { ok: true, text };
+  if (!hasMailer()) { await db.auth.admin.updateUserById(String(prof.id), { email_confirm: true }); return { ok: true, text: "Your email is confirmed. Log in with your email and password." }; }
+  const r = await sendFreshConfirmation(email, next);
+  if (!r.ok) {
+    console.error("[auth] fresh confirmation failed", email, r.reason);
+    return { ok: false, text: "We couldn't send the email just now. Please try again in a few minutes, or contact support at automancy.cc/support." };
+  }
+  return { ok: true, text };
 }
